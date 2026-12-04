@@ -54,6 +54,7 @@
   "devDependencies": {
     "bare-events": "^2.6.0",
     "bare-fs": "^4.0.2",
+    "bare-thread": "^1.4.1",
     "brittle": "^3.1.1",
     "cmake-bare": "^1.18.0",
     "cmake-fetch": "^1.0.0",
