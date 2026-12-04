@@ -2,6 +2,7 @@ const test = require('brittle')
 const { once } = require('bare-events')
 const { Duplex } = require('bare-stream')
 const fs = require('bare-fs')
+const Thread = require('bare-thread')
 const tls = require('.')
 
 const cert = fs.readFileSync('test/fixtures/cert.crt')
@@ -837,6 +838,14 @@ test('destroy server socket on connect with application data in the same read', 
     .on('close', () => t.pass('server closed'))
 
   client.on('error', () => {}).on('secureConnect', () => client.write('hello'))
+})
+
+test('a thread exits with sockets left open', (t) => {
+  const thread = new Thread(require.resolve('./test/threads/open-sockets'))
+
+  thread.join()
+
+  t.ok(thread.joined)
 })
 
 function pipe(opts = {}) {

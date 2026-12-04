@@ -42,15 +42,25 @@ bare_tls__pin(void) {
 #endif
 }
 
+typedef struct bare_tls_s bare_tls_t;
+
 typedef struct {
   SSL_CTX *ssl;
   BIO_METHOD *io;
+
+  // The sockets not yet destroyed, which are freed on teardown as each holds a
+  // reference to `ssl`.
+  bare_tls_t *sockets;
 
   js_env_t *env;
   js_ref_t *ctx;
 } bare_tls_context_t;
 
-typedef struct {
+struct bare_tls_s {
+  bare_tls_context_t *context;
+  bare_tls_t *prev;
+  bare_tls_t *next;
+
   SSL *ssl;
   BIO *io;
   X509 *certificate;
@@ -63,7 +73,7 @@ typedef struct {
   js_ref_t *ctx;
   js_ref_t *on_read;
   js_ref_t *on_write;
-} bare_tls_t;
+};
 
 static int
 bare_tls__on_read(BIO *io, char *buffer, int len) {
@@ -186,12 +196,46 @@ bare_tls__on_alpn_select(SSL *ssl, const uint8_t **out, uint8_t *outlen, const u
 }
 
 static void
+bare_tls__destroy(bare_tls_t *socket) {
+  int err;
+
+  js_env_t *env = socket->env;
+
+  bare_tls_context_t *context = socket->context;
+
+  if (socket->prev) socket->prev->next = socket->next;
+  else context->sockets = socket->next;
+
+  if (socket->next) socket->next->prev = socket->prev;
+
+  SSL_free(socket->ssl);
+
+  if (socket->certificate) X509_free(socket->certificate);
+
+  if (socket->key) EVP_PKEY_free(socket->key);
+
+  if (socket->alpn) free(socket->alpn);
+
+  err = js_delete_reference(env, socket->on_read);
+  assert(err == 0);
+
+  err = js_delete_reference(env, socket->on_write);
+  assert(err == 0);
+
+  err = js_delete_reference(env, socket->ctx);
+  assert(err == 0);
+}
+
+static void
 bare_tls__on_teardown(void *data) {
   int err;
 
   bare_tls_context_t *context = (bare_tls_context_t *) data;
 
   js_env_t *env = context->env;
+
+  while (context->sockets)
+    bare_tls__destroy(context->sockets);
 
   SSL_CTX_free(context->ssl);
 
@@ -210,6 +254,8 @@ bare_tls_context(js_env_t *env, js_callback_info_t *info) {
   bare_tls_context_t *context;
   err = js_create_arraybuffer(env, sizeof(bare_tls_context_t), (void **) &context, &handle);
   assert(err == 0);
+
+  context->sockets = NULL;
 
   BIO_METHOD *io = context->io = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "callback");
 
@@ -650,6 +696,14 @@ bare_tls_init(js_env_t *env, js_callback_info_t *info) {
   err = js_create_reference(env, argv[10], 1, &socket->on_write);
   assert(err == 0);
 
+  socket->context = context;
+  socket->prev = NULL;
+  socket->next = context->sockets;
+
+  if (context->sockets) context->sockets->prev = socket;
+
+  context->sockets = socket;
+
   return handle;
 
 err:
@@ -673,22 +727,7 @@ bare_tls_destroy(js_env_t *env, js_callback_info_t *info) {
   err = js_get_arraybuffer_info(env, argv[0], (void **) &socket, NULL);
   assert(err == 0);
 
-  SSL_free(socket->ssl);
-
-  if (socket->certificate) X509_free(socket->certificate);
-
-  if (socket->key) EVP_PKEY_free(socket->key);
-
-  if (socket->alpn) free(socket->alpn);
-
-  err = js_delete_reference(env, socket->on_read);
-  assert(err == 0);
-
-  err = js_delete_reference(env, socket->on_write);
-  assert(err == 0);
-
-  err = js_delete_reference(env, socket->ctx);
-  assert(err == 0);
+  bare_tls__destroy(socket);
 
   return NULL;
 }
